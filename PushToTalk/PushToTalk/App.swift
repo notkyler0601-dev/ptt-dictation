@@ -14,6 +14,8 @@ enum Prefs {
     static let memorySaverMinutes = "memorySaverMinutes"  // 0 = never unload
     static let customVocabulary = "customVocabulary"  // comma-separated words
     static let corrections = "corrections"  // [Correction] as JSON
+    static let avoidBluetoothMic = "avoidBluetoothMic"  // record from the Mac's mic, not the headset's
+    static let speechEngine = "speechEngine"  // SpeechEngine rawValue; unset = Parakeet
 }
 
 /// What a hold of a hotkey means: plain dictation, or rewriting the
@@ -98,7 +100,7 @@ final class AppState {
     /// Rolling window of recent mic levels (0–1) for the HUD bars; newest
     /// at the end. Fixed length so the bars never jump in count.
     var hudLevels: [CGFloat] = AppState.restingLevels
-    var whisperStatus: ModelStatus = .loading
+    var speechStatus: ModelStatus = .loading
     var cleanupStatus: ModelStatus = .loading
     /// False until Accessibility is granted (needed to post the Cmd+V).
     var pasteReady = false
@@ -119,7 +121,12 @@ final class AppState {
     /// memory-saver-unloaded model reloads (the one genuinely slow step)
     /// or during the LLM cleanup pass (seconds on long dictations).
     var processingCaption: String {
-        for status in [whisperStatus, cleanupStatus] {
+        // Only name a model load the pipeline is actually waiting on: the
+        // cleanup model may still be reloading in the background during a
+        // short dictation that will never use it.
+        var waitingOn = [speechStatus]
+        if processingStep == .cleaning || mode == .rewrite { waitingOn.append(cleanupStatus) }
+        for status in waitingOn {
             switch status {
             case .loading: return "Loading model…"
             case .downloading(let percent): return "Downloading model… \(percent)%"
@@ -142,6 +149,13 @@ final class AppState {
     /// Port of the prototype's MIN_RECORD_SECONDS: near-empty audio makes
     /// Whisper hallucinate phrases like "Thank you." (Gotcha 6).
     private static let minRecordSeconds = 0.3
+    /// How long the mic keeps running after the key comes up, when the user
+    /// let go mid-word. Letting go a beat early is the classic push-to-talk
+    /// mistake and it clips the last word: in bench/, clips cut right at
+    /// (or just inside) the last word had 13–20 % more errors, and 0.2 s of
+    /// real audio after it won nearly all of that back. Padding with
+    /// silence instead did nothing — the model needs the actual sound.
+    private static let releaseTailSeconds = 0.2
 
     // Not UI state, so exempt them from observation tracking.
     @ObservationIgnored private let hotkey = HotkeyManager()
@@ -163,6 +177,16 @@ final class AppState {
     /// slow transcription can't drop the text into whatever window the user
     /// drifted to while waiting.
     @ObservationIgnored private var targetApp: NSRunningApplication?
+    /// When the current hold began — hold time, not sample count, decides
+    /// whether a press was a real dictation or an accidental tap.
+    @ObservationIgnored private var pressedAt = Date()
+    /// Set while the mic is running on after key release (see
+    /// releaseTailSeconds): calling it stops the recorder and hands the
+    /// audio to the pipeline. A new key press calls it early.
+    @ObservationIgnored private var pendingCapture: (() -> Void)?
+    /// Last result of vocabularyTerms() and the settings it was built from.
+    @ObservationIgnored private var termsCache:
+        (vocabulary: String, corrections: [Correction], terms: [String])?
     /// Memory saver bookkeeping.
     @ObservationIgnored private var lastActivity = Date()
     @ObservationIgnored private var idleTimer: Timer?
@@ -173,7 +197,14 @@ final class AppState {
             Prefs.cleanupEnabled: true,
             Prefs.rewriteHotkey: HotkeyChoice.rightCommand.rawValue,
             Prefs.memorySaverMinutes: 15,
+            Prefs.avoidBluetoothMic: true,
         ])
+
+        // Self-test mode: no hotkey, no mic, no pasting — see runSelfTest.
+        if let files = ProcessInfo.processInfo.environment["PTT_SELFTEST"] {
+            Task { await runSelfTest(files.split(separator: ":").map(String.init)) }
+            return
+        }
 
         if let raw = UserDefaults.standard.string(forKey: Prefs.hotkey),
            let choice = HotkeyChoice(rawValue: raw) {
@@ -203,22 +234,11 @@ final class AppState {
         pasteReady = paster.requestPermission()
 
         // Warm-load the models so the first dictation doesn't pay the load
-        // cost (Gotcha 8). Sequential like the prototype: Whisper first
+        // cost (Gotcha 8). Sequential like the prototype: speech first
         // (the must-have), then the cleanup LLM. Dictations that finish
         // before a load simply queue behind it.
         Task {
-            do {
-                try await transcriber.warmLoad { fraction in
-                    // Progress arrives on a background thread; hop to main
-                    // before touching observable state.
-                    Task { @MainActor in
-                        AppState.shared.setDownloadProgress(fraction, for: \.whisperStatus)
-                    }
-                }
-                whisperStatus = .ready
-            } catch {
-                whisperStatus = .failed(error.localizedDescription)
-            }
+            await loadSpeechModel()
             do {
                 try await cleaner.warmLoad { fraction in
                     Task { @MainActor in
@@ -228,6 +248,78 @@ final class AppState {
                 cleanupStatus = .ready
             } catch {
                 cleanupStatus = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func loadSpeechModel() async {
+        do {
+            try await transcriber.warmLoad(vocabulary: vocabularyTerms()) { fraction in
+                // Progress arrives on a background thread; hop to main
+                // before touching observable state.
+                Task { @MainActor in
+                    AppState.shared.setDownloadProgress(fraction, for: \.speechStatus)
+                }
+            }
+            speechStatus = .ready
+        } catch {
+            speechStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Settings changed the speech engine: load the new one now (the
+    /// transcriber frees the old one) rather than on the next dictation.
+    func speechEngineChanged() {
+        speechStatus = .loading
+        Task { await loadSpeechModel() }
+    }
+
+    /// The word list handed to the recognizer: the custom vocabulary from
+    /// Settings, plus the name-like words on the right-hand side of the
+    /// corrections — if "clod" had to be fixed to "Claude" once, "Claude"
+    /// is a word worth listening for. Terms under three letters are left
+    /// out (too easy to mistake for ordinary short words).
+    ///
+    /// Remembered between calls: it runs at every key-down, and building
+    /// it asks the spell checker about each correction.
+    private func vocabularyTerms() -> [String] {
+        let vocabulary = UserDefaults.standard.string(forKey: Prefs.customVocabulary) ?? ""
+        let corrections = CorrectionStore.load()
+        if let cache = termsCache, cache.vocabulary == vocabulary, cache.corrections == corrections {
+            return cache.terms
+        }
+        let custom = vocabulary
+            .split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        var seen = Set<String>()
+        let terms = (custom + CorrectionStore.vocabularyCandidates(in: corrections)).filter { term in
+            term.filter { $0.isLetter || $0.isNumber }.count >= 3
+                && term.split(separator: " ").count <= 4
+                && seen.insert(term.lowercased()).inserted
+        }
+        termsCache = (vocabulary, corrections, terms)
+        return terms
+    }
+
+    /// Called at key-down. Anything the memory saver unloaded starts
+    /// reloading *now*, while the user is still talking, instead of after
+    /// they let go — the reload (about a second) then hides inside the
+    /// time it takes to say the sentence. Also readies the vocabulary for
+    /// the current word list. A no-op when everything is already warm.
+    private func prewarmModels(cleanup: Bool) {
+        if case .unloaded = speechStatus { speechStatus = .loading }
+        let terms = vocabularyTerms()
+        Task {
+            // On failure do nothing here: transcribe() retries the load
+            // and reports the error through the normal path.
+            if (try? await transcriber.warmLoad(vocabulary: terms)) != nil {
+                speechStatus = .ready
+            }
+        }
+        if cleanup, case .unloaded = cleanupStatus {
+            cleanupStatus = .loading
+            Task {
+                if (try? await cleaner.warmLoad()) != nil { cleanupStatus = .ready }
             }
         }
     }
@@ -274,7 +366,10 @@ final class AppState {
     private func beginDictation() {
         // Ignore if the other hotkey already has a recording going.
         guard phase != .recording else { return }
+        // A previous dictation may still be capturing its last 0.2 s.
+        flushPendingCapture()
         mode = .dictate
+        pressedAt = Date()
         // Snapshot where the user is *now* — we're a background agent, so
         // pressing the hotkey doesn't steal frontmost from their target app.
         // This is where the paste must land, however long transcription takes.
@@ -295,115 +390,183 @@ final class AppState {
         // Created lazily so no window work happens during app startup.
         if overlay == nil { overlay = OverlayPanel(state: self) }
         overlay?.show()
+        // Last, so nothing stands between the key going down and the mic
+        // starting: every millisecond before recorder.start() is speech
+        // that never gets captured.
+        prewarmModels(cleanup: UserDefaults.standard.bool(forKey: Prefs.cleanupEnabled))
     }
 
     private func endDictation() {
         guard phase == .recording, mode == .dictate else { return }
-        let samples = recorder.stop()
-
-        let duration = Double(samples.count) / AudioRecorder.sampleRate
-        guard duration >= Self.minRecordSeconds else {
-            print(String(format: "  (ignored %.2fs tap)", duration))
-            phase = .idle
-            overlay?.hide()
-            return
-        }
-
         // Keep the HUD up — it switches to its "Transcribing…" face via the
         // phase change, and hides when the pipeline goes idle.
         processingStep = .transcribing
-        phase = .processing
         // Snapshot per-pipeline: if the user fires another dictation while
         // this one is still transcribing, beginDictation overwrites
         // targetApp — carry our own copy into the task so the paste returns
         // to the right window.
         let target = targetApp
-        pipelineTask = Task { [previous = pipelineTask] in
-            // Serialization point: wait for the previous dictation's
-            // pipeline before starting ours.
-            _ = await previous?.result
-            await self.process(samples, target: target)
+        finishCapture { samples in
+            self.pipelineTask = Task { [previous = self.pipelineTask] in
+                // Serialization point: wait for the previous dictation's
+                // pipeline before starting ours.
+                _ = await previous?.result
+                await self.process(samples, target: target)
+            }
         }
+    }
+
+    /// Ends the current recording and passes the audio to `handle` — right
+    /// away if the user had stopped talking, or after a short tail if they
+    /// released the key mid-word (see releaseTailSeconds). Accidental taps
+    /// are dropped.
+    private func finishCapture(_ handle: @escaping ([Float]) -> Void) {
+        guard Date().timeIntervalSince(pressedAt) >= Self.minRecordSeconds else {
+            _ = recorder.stop()
+            print("  (ignored tap)")
+            phase = .idle
+            overlay?.hide()
+            return
+        }
+
+        phase = .processing
+        let deliver = { [weak self] in
+            guard let self else { return }
+            let samples = self.recorder.stop()
+            // The mic can start late or fail outright; near-empty audio
+            // makes a recognizer invent text (Gotcha 6), so check what was
+            // actually captured too.
+            guard Double(samples.count) / AudioRecorder.sampleRate >= Self.minRecordSeconds else {
+                print("  (ignored: too little audio captured)")
+                if self.phase == .processing {
+                    self.phase = .idle
+                    self.overlay?.hide()
+                }
+                return
+            }
+            handle(samples)
+        }
+
+        if recorder.isSpeechActive {
+            pendingCapture = deliver
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.releaseTailSeconds) { [weak self] in
+                self?.flushPendingCapture()
+            }
+        } else {
+            deliver()
+        }
+    }
+
+    /// Finishes a capture that is still running its release tail. Runs when
+    /// the tail timer fires — or earlier, if the user presses a hotkey
+    /// again first (the recorder can only hold one recording).
+    private func flushPendingCapture() {
+        guard let deliver = pendingCapture else { return }
+        pendingCapture = nil
+        deliver()
+    }
+
+    /// What a dictation turned into, before anything is pasted.
+    private enum Outcome {
+        case nothing
+        case command(VoiceCommand)
+        case text(String)
+    }
+
+    /// Audio in, final text out: speech recognition → learned corrections →
+    /// either a voice command match or (for longer dictations) LLM cleanup.
+    /// No pasting and no history here, so the self-test can run the very
+    /// same steps on a recorded file.
+    private func recognize(_ samples: [Float]) async throws -> Outcome {
+        // A memory-saver-unloaded model reloads inside transcribe();
+        // reflect that in the menu instead of looking frozen.
+        if case .unloaded = speechStatus { speechStatus = .loading }
+        var started = Date()
+        var text = try await transcriber.transcribe(
+            samples, vocabulary: vocabularyTerms())
+        speechStatus = .ready
+        let speechTime = Date().timeIntervalSince(started)
+        // Learned corrections run before everything downstream — voice
+        // command matching and cleanup both see the fixed text.
+        text = CorrectionStore.apply(to: text)
+        if text.isEmpty {
+            // Borderline audio: skip rather than paste junk.
+            print("  (empty transcript)")
+            return .nothing
+        }
+        if let command = VoiceCommandStore.match(text) {
+            // Voice command: paste the mapped text instead of the
+            // transcript; cleanup is skipped (it's a command, not prose).
+            print("  voice command: \"\(text)\" → \"\(command.replacement)\""
+                  + (command.pressReturn ? " ⏎" : ""))
+            return .command(command)
+        }
+
+        print(String(format: "  speech [%.2fs]: \"%@\"", speechTime, text))
+        let audioSeconds = Double(samples.count) / AudioRecorder.sampleRate
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        Self.log.notice("speech (\(SpeechEngine.current.rawValue, privacy: .public)): \(speechTime, format: .fixed(precision: 2))s for \(audioSeconds, format: .fixed(precision: 1))s of audio, \(words) words")
+
+        // Short utterances paste raw — keeps them instant
+        // (prototype: CLEANUP_MIN_WORDS).
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: Prefs.cleanupEnabled), words >= Cleaner.minWords else {
+            return .text(text)
+        }
+        let prompt = defaults.string(forKey: Prefs.cleanupPrompt) ?? Cleaner.systemPrompt
+        // The standard prompt removes fillers and repairs stumbles, and the
+        // speech model has already done the punctuation. So when the
+        // transcript has no fillers or stumbles, the LLM hands back its
+        // input unchanged — after 0.3–1.2 s, the slowest step left in the
+        // pipeline. Skip it then. A prompt the user rewrote in Settings may
+        // ask for anything, so that one always runs.
+        if prompt == Cleaner.systemPrompt, !Disfluency.found(in: text) {
+            Self.log.notice("cleanup skipped: nothing to clean in \(words) words")
+            return .text(text)
+        }
+
+        if case .unloaded = cleanupStatus { cleanupStatus = .loading }
+        processingStep = .cleaning
+        started = Date()
+        do {
+            text = try await cleaner.cleanup(text, prompt: prompt)
+            cleanupStatus = .ready
+            print(String(format: "  cleanup [%.2fs]: \"%@\"",
+                         Date().timeIntervalSince(started), text))
+        } catch {
+            // Cleanup is best-effort; the transcript still lands.
+            print("  cleanup failed (pasting raw): \(error)")
+        }
+        Self.log.notice("cleanup: \(Date().timeIntervalSince(started), format: .fixed(precision: 2))s for \(words) words")
+        return .text(text)
     }
 
     private func process(_ samples: [Float], target: NSRunningApplication?) async {
         do {
-            // A memory-saver-unloaded model reloads inside transcribe();
-            // reflect that in the menu instead of looking frozen.
-            if case .unloaded = whisperStatus { whisperStatus = .loading }
-            var started = Date()
-            var text = try await transcriber.transcribe(
-                samples,
-                vocabulary: UserDefaults.standard.string(forKey: Prefs.customVocabulary))
-            whisperStatus = .ready
-            let whisperTime = Date().timeIntervalSince(started)
-            // Learned corrections run before everything downstream — voice
-            // command matching and cleanup both see the fixed text.
-            text = CorrectionStore.apply(to: text)
-            if text.isEmpty {
-                // Whisper on borderline audio: skip rather than paste junk.
-                print("  (empty transcript)")
-            } else if let command = VoiceCommandStore.match(text) {
-                // Voice command: paste the mapped text instead of the
-                // transcript; cleanup is skipped (it's a command, not prose).
-                print("  voice command: \"\(text)\" → \"\(command.replacement)\""
-                      + (command.pressReturn ? " ⏎" : ""))
-                let duration = Double(samples.count) / AudioRecorder.sampleRate
-                history.insert(
-                    DictationRecord(text: command.replacement, date: Date(), duration: duration),
-                    at: 0)
-                if history.count > 20 { history.removeLast(history.count - 20) }
-
-                if !paster.hasPermission {
-                    print("  (paste skipped: Accessibility not granted)")
-                    pasteReady = false
-                } else {
-                    finishProcessing()
-                    await paster.paste(command.replacement, into: target)
-                    if command.pressReturn { paster.pressReturn() }
-                    play("Pop")
-                }
-            } else {
-                print(String(format: "  whisper [%.2fs]: \"%@\"", whisperTime, text))
-                let audioSeconds = Double(samples.count) / AudioRecorder.sampleRate
-
-                // Short utterances paste raw — keeps them instant
-                // (prototype: CLEANUP_MIN_WORDS).
-                let words = text.split(whereSeparator: \.isWhitespace).count
-                Self.log.notice("whisper: \(whisperTime, format: .fixed(precision: 2))s for \(audioSeconds, format: .fixed(precision: 1))s of audio, \(words) words")
-                let defaults = UserDefaults.standard
-                if defaults.bool(forKey: Prefs.cleanupEnabled), words >= Cleaner.minWords {
-                    if case .unloaded = cleanupStatus { cleanupStatus = .loading }
-                    processingStep = .cleaning
-                    started = Date()
-                    do {
-                        let prompt = defaults.string(forKey: Prefs.cleanupPrompt)
-                            ?? Cleaner.systemPrompt
-                        text = try await cleaner.cleanup(text, prompt: prompt)
-                        cleanupStatus = .ready
-                        print(String(format: "  cleanup [%.2fs]: \"%@\"",
-                                     Date().timeIntervalSince(started), text))
-                    } catch {
-                        // Cleanup is best-effort; the transcript still lands.
-                        print("  cleanup failed (pasting raw): \(error)")
-                    }
-                    Self.log.notice("cleanup: \(Date().timeIntervalSince(started), format: .fixed(precision: 2))s for \(words) words")
-                }
-
+            let outcome = try await recognize(samples)
+            let pasted: String? = switch outcome {
+            case .nothing: nil
+            case .command(let command): command.replacement
+            case .text(let text): text
+            }
+            if let pasted {
                 // Record before pasting so the transcript is recoverable
                 // from the menu even if the paste itself can't run.
                 let duration = Double(samples.count) / AudioRecorder.sampleRate
                 history.insert(
-                    DictationRecord(text: text, date: Date(), duration: duration), at: 0)
+                    DictationRecord(text: pasted, date: Date(), duration: duration), at: 0)
                 if history.count > 20 { history.removeLast(history.count - 20) }
 
                 if !paster.hasPermission {
                     print("  (paste skipped: Accessibility not granted)")
                     pasteReady = false
                 } else {
-                    Self.log.notice("pasting \(text.count) chars")
+                    Self.log.notice("pasting \(pasted.count) chars")
                     finishProcessing()
-                    await paster.paste(text, into: target)
+                    await paster.paste(pasted, into: target)
+                    if case .command(let command) = outcome, command.pressReturn {
+                        paster.pressReturn()
+                    }
                     play("Pop")
                 }
             }
@@ -434,11 +597,46 @@ final class AppState {
         lastActivity = Date()
     }
 
+    // MARK: Self-test
+
+    /// Runs recorded audio through the real pipeline and prints what would
+    /// have been pasted, then quits. This is how the pipeline gets checked
+    /// without a human holding the hotkey:
+    ///
+    ///     PTT_SELFTEST=/path/a.wav:/path/b.wav \
+    ///         /Applications/PushToTalk.app/Contents/MacOS/PushToTalk
+    ///
+    /// Uses the real settings (engine, vocabulary, corrections, voice
+    /// commands, cleanup). Transcripts go to stdout only — never the log.
+    private func runSelfTest(_ files: [String]) async {
+        print("SELFTEST engine: \(SpeechEngine.current.modelName), vocabulary: \(vocabularyTerms())")
+        for path in files {
+            let name = (path as NSString).lastPathComponent
+            do {
+                let samples = try SelfTestAudio.load(path)
+                let started = Date()
+                let outcome = try await recognize(samples)
+                let seconds = Date().timeIntervalSince(started)
+                let result = switch outcome {
+                case .nothing: "(nothing)"
+                case .command(let command): "COMMAND → \(command.replacement)"
+                case .text(let text): text
+                }
+                print(String(format: "SELFTEST %@ [%.2fs] %@", name, seconds, result))
+            } catch {
+                print("SELFTEST \(name) FAILED: \(error)")
+            }
+        }
+        exit(0)
+    }
+
     // MARK: Rewrite mode
 
     private func beginRewrite() {
         guard phase != .recording else { return }
+        flushPendingCapture()
         mode = .rewrite
+        pressedAt = Date()
         targetApp = NSWorkspace.shared.frontmostApplication
         lastActivity = Date()
         phase = .recording
@@ -457,37 +655,28 @@ final class AppState {
 
         if overlay == nil { overlay = OverlayPanel(state: self) }
         overlay?.show()
+        prewarmModels(cleanup: true)
     }
 
     private func endRewrite() {
         guard phase == .recording, mode == .rewrite else { return }
-        let samples = recorder.stop()
-
-        let duration = Double(samples.count) / AudioRecorder.sampleRate
-        guard duration >= Self.minRecordSeconds else {
-            print(String(format: "  (ignored %.2fs rewrite tap)", duration))
-            phase = .idle
-            overlay?.hide()
-            return
-        }
-
-        phase = .processing
         let selection = selectionTask
         let target = targetApp
-        pipelineTask = Task { [previous = pipelineTask] in
-            _ = await previous?.result
-            await self.processRewrite(samples, selection: await selection?.value, target: target)
+        finishCapture { samples in
+            self.pipelineTask = Task { [previous = self.pipelineTask] in
+                _ = await previous?.result
+                await self.processRewrite(samples, selection: await selection?.value, target: target)
+            }
         }
     }
 
     private func processRewrite(_ samples: [Float], selection: String?, target: NSRunningApplication?) async {
         do {
-            if case .unloaded = whisperStatus { whisperStatus = .loading }
+            if case .unloaded = speechStatus { speechStatus = .loading }
             let instruction = CorrectionStore.apply(
                 to: try await transcriber.transcribe(
-                    samples,
-                    vocabulary: UserDefaults.standard.string(forKey: Prefs.customVocabulary)))
-            whisperStatus = .ready
+                    samples, vocabulary: vocabularyTerms()))
+            speechStatus = .ready
             guard !instruction.isEmpty else {
                 print("  (rewrite: empty instruction)")
                 return finishRewrite()
@@ -546,7 +735,7 @@ final class AppState {
     /// Called when the user saves an edited transcript from the menu's
     /// history. The diff against the original becomes correction rules
     /// (applied to every future transcript), and corrected words that carry
-    /// capitals feed the custom vocabulary so Whisper starts expecting them.
+    /// name-like words feed the custom vocabulary so the recognizer listens for them.
     func saveFix(for record: DictationRecord, editedText: String) {
         let edited = editedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !edited.isEmpty else { return }
@@ -606,13 +795,15 @@ final class AppState {
         else { return }
 
         var unloadWhisper = false, unloadCleaner = false
-        if case .ready = whisperStatus { unloadWhisper = true }
+        // Parakeet is ~150 MB and reloads slower than it runs — not worth
+        // unloading. Only the big ones go: Whisper (if selected) and the LLM.
+        if case .ready = speechStatus, SpeechEngine.current.isWorthUnloading { unloadWhisper = true }
         if case .ready = cleanupStatus { unloadCleaner = true }
         guard unloadWhisper || unloadCleaner else { return }
 
         print("(memory saver: unloading models after \(minutes) min idle)")
         Self.log.notice("memory saver: unloading models after \(minutes) min idle — next dictation pays a reload")
-        if unloadWhisper { whisperStatus = .unloaded }
+        if unloadWhisper { speechStatus = .unloaded }
         if unloadCleaner { cleanupStatus = .unloaded }
         Task {
             if unloadWhisper { await transcriber.unload() }

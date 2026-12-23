@@ -5,8 +5,11 @@ speak, release — your words are transcribed on-device and pasted at the
 cursor of whatever app you're in. Nothing ever leaves the machine.
 
 Hold **right Option** (configurable: right Cmd / right Ctrl / Fn) →
-mic records with a floating waveform HUD → [WhisperKit](https://github.com/argmaxinc/WhisperKit)
-(large-v3-turbo) transcribes → dictations of 12+ words are optionally tidied
+mic records with a floating waveform HUD → Parakeet Ultra (via
+[FluidAudio](https://github.com/FluidInference/FluidAudio), on the Neural
+Engine) transcribes in about a twentieth of a second — Whisper large-v3-turbo
+([WhisperKit](https://github.com/argmaxinc/WhisperKit)) remains selectable in
+Settings → dictations of 12+ words are optionally tidied
 by a local LLM (Qwen3-4B via [MLX](https://github.com/ml-explore/mlx-swift-lm)) —
 fillers removed, punctuation fixed, never answered or rewritten → pasted via
 clipboard swap + synthetic Cmd+V, with your previous clipboard restored.
@@ -18,7 +21,7 @@ remains the behavioral spec.
 
 - macOS 14+, Apple Silicon
 - Xcode 26+ (with the Metal Toolchain component, for MLX's GPU kernels)
-- ~4 GB of model downloads on first launch (cached afterwards), ~4 GB RAM
+- ~3 GB of model downloads on first launch (cached afterwards), ~2.5 GB RAM
   resident while running
 
 ## Build

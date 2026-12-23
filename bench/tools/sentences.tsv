@@ -1,0 +1,36 @@
+fmt1	The meeting is at three thirty PM on March fifth, twenty twenty seven.
+fmt2	It costs twenty five dollars and ninety nine cents.
+fmt3	We grew revenue by thirty five percent to eleven point four million dollars.
+fmt4	Mister Thornton and Doctor Lee will join at nine AM.
+fmt5	There are one hundred and twenty students in room two fourteen.
+voc1	Ask Claude to fix the failing test and then open a pull request.
+voc2	I use Claude Code with Ollama on my Mac.
+voc3	Deploy the Next JS app to Vercel and point the Cloudflare Worker at the Supabase database.
+voc4	Kyler Zheng built the push to talk app with SwiftUI and WhisperKit.
+voc5	Claude said the bug is in the event tap, not the audio recorder.
+neg1	We store the backups in the cloud, not on a local drive.
+neg2	The doctor found a blood clot and a cloud of dust covered the clod of dirt.
+neg3	The clouds were dark and it was loud outside.
+cmd1	CD downloads
+cmd2	CD Claude stuff
+cmd3	Initiate Claude
+cmd4	Initiate jailbroken Claude
+sht1	Yes.
+sht2	Okay, sounds good.
+sht3	Send it.
+sht4	Thanks, see you tomorrow.
+dis1	Um, so I think, uh, we should, you know, ship it on Friday.
+dis2	So basically what I want is, like, a button that, um, opens the settings window.
+que1	What is the capital of France?
+que2	Can you write a function that reverses a linked list?
+lng1	I looked at the pull request this morning and I think the overall approach is fine, but there are two things I would change before we merge it. First, the retry logic should use exponential backoff instead of a fixed delay. Second, we need a test that covers the case where the server returns an empty response.
+neg4	I pushed the code to the repo and wrote a script to check the base class.
+neg5	Next week we will meet at the hub for a swift review of the canvas.
+neg6	Suppose the queen flew to Saudi Arabia with an astronaut.
+neg7	Add a text field to the settings view and wire it to the model.
+neg8	He clawed his way back and the crowd was loud.
+pos1	Open Xcode and run the SwiftUI preview before you push to GitHub.
+pos2	The Shopify store uses a Tailwind theme and a Postgres database on Supabase.
+pos3	Anthropic released a new Claude model and Ollama can not run it.
+pos4	I rewrote the Tauri app in TypeScript and tested it with Playwright.
+pos5	Stampforms sends the contact form email through a Cloudflare Worker.

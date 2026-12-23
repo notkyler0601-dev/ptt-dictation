@@ -19,7 +19,7 @@ struct MenuView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                modelRow("Whisper", state.whisperStatus)
+                modelRow("Speech model", state.speechStatus)
                 modelRow("Cleanup LLM", state.cleanupStatus)
             }
             .padding(.horizontal, 14)

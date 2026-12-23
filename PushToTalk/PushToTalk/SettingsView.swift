@@ -11,8 +11,10 @@ struct SettingsView: View {
     @AppStorage(Prefs.rewriteHotkey) private var rewriteHotkeyRaw = HotkeyChoice.rightCommand.rawValue
     @AppStorage(Prefs.memorySaverMinutes) private var memorySaverMinutes = 15
     @AppStorage(Prefs.soundsEnabled) private var soundsEnabled = true
+    @AppStorage(Prefs.avoidBluetoothMic) private var avoidBluetoothMic = true
     @AppStorage(Prefs.cleanupEnabled) private var cleanupEnabled = true
     @AppStorage(Prefs.cleanupPrompt) private var cleanupPrompt = Cleaner.systemPrompt
+    @AppStorage(Prefs.speechEngine) private var speechEngineRaw = SpeechEngine.parakeet.rawValue
 
     /// SMAppService doesn't publish changes, so mirror it into local state
     /// and re-read after every toggle attempt.
@@ -70,11 +72,16 @@ struct SettingsView: View {
                     Text("After 30 minutes").tag(30)
                     Text("After 1 hour").tag(60)
                 }
-                Text("Frees ~4 GB of RAM when you're not dictating. The first dictation afterwards reloads the models (a few seconds).")
+                Text("Frees the cleanup model's ~2.3 GB when you're not dictating; it reloads while you speak the next dictation. The Parakeet speech model is small and always stays loaded.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
                 Toggle("Sound feedback (Tink on start, Pop on paste)", isOn: $soundsEnabled)
+
+                Toggle("Keep Bluetooth headphones in music quality", isOn: $avoidBluetoothMic)
+                Text("Records from the Mac's built-in microphone while Bluetooth headphones are connected. Using the headphones' own mic drops whatever is playing to call quality. Turn this off to dictate through the headphones when you're away from the Mac.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enable in
@@ -99,7 +106,7 @@ struct SettingsView: View {
 
             Section("Cleanup") {
                 Toggle("Clean up transcripts with the local LLM", isOn: $cleanupEnabled)
-                Text("Only runs on dictations of \(Cleaner.minWords)+ words; shorter ones always paste instantly. If the model misbehaves, the raw transcript pastes instead.")
+                Text("Removes ums, repeated words and false starts from dictations of \(Cleaner.minWords)+ words. It only runs when the transcript has some; fluent dictations and short ones paste instantly. If the model misbehaves, the raw transcript pastes instead.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -113,6 +120,11 @@ struct SettingsView: View {
                         cleanupPrompt = Cleaner.systemPrompt
                     }
                     .disabled(cleanupPrompt == Cleaner.systemPrompt)
+                    if cleanupPrompt != Cleaner.systemPrompt {
+                        Text("With your own instructions, cleanup runs on every dictation of \(Cleaner.minWords)+ words.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -122,7 +134,7 @@ struct SettingsView: View {
                     TextEditor(text: $customVocabulary)
                         .font(.system(.caption, design: .monospaced))
                         .frame(minHeight: 60)
-                    Text("Names and jargon Whisper should expect, separated by commas — it biases recognition toward these spellings. Grows automatically when transcript fixes teach it new capitalized words.")
+                    Text("Names and jargon to listen for, separated by commas — for example: Vercel, Supabase, Xcode. When what was heard sounds like one of these, the listed spelling is used. Names on the right side of your corrections below are included automatically. Use distinctive names, not everyday words. (Parakeet only.)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -229,9 +241,20 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Models (downloaded on first launch, then cached)") {
-                LabeledContent("Speech to text") {
-                    Text("\(Transcriber.modelName) — \(AppState.shared.whisperStatus.text)")
+            Section("Models (downloaded on first use, then cached)") {
+                Picker("Speech to text", selection: $speechEngineRaw) {
+                    ForEach(SpeechEngine.allCases) { engine in
+                        Text(engine.label).tag(engine.rawValue)
+                    }
+                }
+                .onChange(of: speechEngineRaw) { _, _ in
+                    AppState.shared.speechEngineChanged()
+                }
+                Text("Parakeet Ultra is about 15× faster than Whisper and made fewer mistakes in testing on this Mac. Whisper is kept as a fallback if a particular kind of dictation works better with it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LabeledContent("Status") {
+                    Text(AppState.shared.speechStatus.text)
                 }
                 LabeledContent("Cleanup LLM") {
                     Text("Qwen3-4B-Instruct 4-bit — \(AppState.shared.cleanupStatus.text)")
@@ -271,7 +294,7 @@ struct CorrectionEditor: View {
                 .font(.headline)
 
             Form {
-                TextField("When Whisper writes", text: $heard, prompt: Text("cube or netties"))
+                TextField("When it writes", text: $heard, prompt: Text("cube or netties"))
                 TextField("Replace it with", text: $corrected, prompt: Text("Kubernetes"))
             }
 

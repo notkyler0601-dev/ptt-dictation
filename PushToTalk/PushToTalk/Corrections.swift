@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// One learned mishearing: anywhere `heard` appears in a transcript
@@ -107,21 +108,46 @@ enum CorrectionStore {
         return result
     }
 
-    /// Words in the corrected side worth adding to the custom vocabulary:
-    /// anything carrying an uppercase letter (proper nouns, acronyms,
-    /// CamelCase jargon) — the class of word Whisper can only spell right
-    /// if it's expecting it. Plain words are excluded on purpose; the
-    /// correction rule already fixes those, and prompt space is limited.
+    /// Words in the corrected side worth listening for — the vocabulary
+    /// the recognizer is given. A vocabulary term has real power (it can
+    /// replace a similar-sounding word that was heard), so only words that
+    /// look like names or jargon qualify:
+    ///   - it carries an uppercase letter ("Claude", "iPhone"), or the
+    ///     system dictionary doesn't know it ("ollama", "kubectl");
+    ///   - and it is genuinely new: not a word the heard side already had,
+    ///     which rules out pure capitalization fixes ("the" → "The").
+    /// Everyday words are left to the correction rule itself. Without this,
+    /// fixing "their" → "there" once would make "there" a term that can
+    /// swallow "where".
     static func vocabularyCandidates(in corrections: [Correction]) -> [String] {
         var seen = Set<String>()
-        return corrections
-            .flatMap { $0.corrected.split(whereSeparator: \.isWhitespace) }
-            .map { trimPunctuation(String($0)) }
-            .filter { word in
-                word.count >= 2
-                    && word.contains(where: \.isUppercase)
-                    && seen.insert(word.lowercased()).inserted
+        var result: [String] = []
+        for correction in corrections {
+            let heard = Set(correction.heard
+                .split(whereSeparator: \.isWhitespace)
+                .map { trimPunctuation(String($0)).lowercased() })
+            for raw in correction.corrected.split(whereSeparator: \.isWhitespace) {
+                let word = trimPunctuation(String(raw))
+                guard word.count >= 2,
+                      !heard.contains(word.lowercased()),
+                      word.contains(where: \.isUppercase) || !isDictionaryWord(word),
+                      seen.insert(word.lowercased()).inserted
+                else { continue }
+                result.append(word)
             }
+        }
+        return result
+    }
+
+    /// Asks the system spell checker — the same on-device dictionary that
+    /// underlines typos in TextEdit; nothing leaves the Mac. It answers
+    /// with the range of the first misspelling it finds, or "not found"
+    /// when the word is fine.
+    private static func isDictionaryWord(_ word: String) -> Bool {
+        NSSpellChecker.shared.checkSpelling(
+            of: word, startingAt: 0, language: "en", wrap: false,
+            inSpellDocumentWithTag: 0, wordCount: nil
+        ).location == NSNotFound
     }
 
     static func trimPunctuation(_ text: String) -> String {

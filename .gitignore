@@ -12,3 +12,6 @@ DerivedData/
 # Swift Package Manager
 .swiftpm/
 .build/
+
+# Zipped copies of previously installed builds (rollback)
+build-backups/

@@ -3,7 +3,8 @@
 ## What this project is
 
 A native macOS menu bar app for fully-local push-to-talk dictation. Hold a
-hotkey → record mic → transcribe with Whisper on-device → optionally clean up
+hotkey → record mic → transcribe on-device (Parakeet Ultra by default,
+Whisper selectable in Settings) → optionally clean up
 the transcript with a small local LLM → paste at the cursor of whatever app
 has focus. A floating HUD with a live waveform appears while recording.
 
@@ -34,8 +35,8 @@ code comments), not just the diff. Prefer plan-then-execute for each stage.
 | Recording HUD  | AppKit `NSPanel` (borderless, `.nonactivatingPanel`) hosting a SwiftUI view via `NSHostingView` |
 | Hotkey         | `CGEventTap` listening for `flagsChanged` (default hotkey: **right Option**, keycode 61) |
 | Audio          | `AVAudioEngine` input tap; convert to 16 kHz mono Float32     |
-| ASR            | WhisperKit (`github.com/argmaxinc/WhisperKit`), model `large-v3-turbo` from `argmaxinc/whisperkit-coreml` |
-| Cleanup LLM    | `MLXLLM` (from `github.com/ml-explore/mlx-swift-lm` — the LLM libraries moved out of `mlx-swift-examples` upstream), model `mlx-community/Qwen3-4B-Instruct-2507-4bit` |
+| ASR            | **Parakeet Ultra** via FluidAudio (`github.com/FluidInference/FluidAudio`, Core ML on the Neural Engine) — default since Dec 2026, chosen by measurement (see `bench/README.md`). Custom vocabulary = FluidAudio's CTC rescoring (Parakeet CTC 110M). WhisperKit `large-v3-turbo` stays selectable in Settings as the fallback engine |
+| Cleanup LLM    | `MLXLLM` (from `github.com/ml-explore/mlx-swift-lm` — the LLM libraries moved out of `mlx-swift-examples` upstream), model `mlx-community/Qwen3-4B-Instruct-2507-4bit` (re-checked Dec 2026 against Gemma 4, Qwen3.5 and LFM models: none was both faster and as faithful — see `bench/README.md`) |
 | Paste          | `NSPasteboard` swap + synthetic Cmd+V via `CGEvent` (keycode 9, `.maskCommand`) |
 | Launch at login| `SMAppService.mainApp` toggle in Settings                     |
 | Target         | macOS 14.0+, Apple Silicon only                               |
@@ -52,8 +53,14 @@ code comments), not just the diff. Prefer plan-then-execute for each stage.
   - `App.swift` — `@main`, MenuBarExtra, app-level state object
   - `HotkeyManager.swift` — CGEventTap, press/release callbacks
   - `AudioRecorder.swift` — engine, buffer accumulation, RMS level publishing
-  - `Transcriber.swift` — WhisperKit wrapper, warm-load at launch
+  - `Transcriber.swift` — speech front door: owns the selected engine
+    (`SpeechEngine`), warm-load at launch, WhisperKit fallback
+  - `ParakeetEngine.swift` — Parakeet Ultra + vocabulary boosting and its
+    plausibility guard
+  - `SelfTestAudio.swift` — reads an audio file for the self-test (below)
   - `Cleaner.swift` — MLXLLM wrapper, prompt, sanity rails
+  - `Disfluency.swift` — decides whether a transcript has anything for the
+    cleanup pass to remove
   - `Paster.swift` — pasteboard swap + Cmd+V synthesis
   - `OverlayPanel.swift` — the non-activating NSPanel
   - `RecordingHUD.swift` — SwiftUI waveform view
@@ -64,8 +71,16 @@ code comments), not just the diff. Prefer plan-then-execute for each stage.
 - Hotkey: right Option (no auto-repeat — modifiers only emit flagsChanged)
 - Min recording duration: 0.3 s (discard shorter; prevents Whisper
   hallucinating on near-silence — it invents "Thank you." etc.)
+- Release tail: if the user is still mid-word when the key comes up, the
+  mic keeps running 0.2 s (`releaseTailSeconds`). Measured: a clipped last
+  word costs 13–20 % more errors; silence padding does not help, real
+  audio does
 - Cleanup: enabled, but **only for transcripts ≥ 12 words**; shorter ones
   paste raw for instant feel
+- Cleanup also skips transcripts with no fillers, repeats or false starts
+  (`Disfluency.found`): the LLM returned those unchanged in testing, after
+  0.3–1.3 s. Applies to the standard prompt only; a prompt edited in
+  Settings always runs
 - Cleanup max tokens: min(400, 2 × word_count + 60)
 - Cleanup fallback rail: if LLM output is empty or > 3 × input length + 80
   chars, paste the raw transcript instead (catches the "model answered the
@@ -126,21 +141,39 @@ Do not start a stage until the previous one is confirmed working by Kyler.
    guard and skip empty/whitespace transcripts.
 7. **Qwen thinking mode.** Use the Instruct (non-thinking) model variant;
    latency matters more than reasoning here. Temperature 0.
-8. **Models resident, not reloaded.** Load WhisperKit and the LLM once at
-   launch (with a HUD/menu state for "warming up"); per-dictation latency
-   budget assumes warm models. ~4 GB total resident is acceptable.
+8. **Models resident, not reloaded.** Load the speech model and the LLM
+   once at launch (with a HUD/menu state for "warming up"); per-dictation
+   latency budget assumes warm models. Parakeet (~150 MB) is never
+   unloaded; the memory saver only drops the LLM (and Whisper when it is
+   the selected engine), and anything unloaded starts reloading at
+   key-down so the reload hides inside the time spent speaking.
+9. **Vocabulary terms can do damage.** Parakeet has no prompt to bias; the
+   vocabulary works by replacing heard words with a term that fits the
+   audio better. The library defaults rewrote correct words ("Yes." →
+   "Next.js.", "code" → "Xcode"). The thresholds and `isPlausible` guard in
+   `ParakeetEngine.swift` were tuned against that — re-run the bench
+   vocabulary checks before changing them, and never feed it everyday
+   words or known mishearings ("aliases").
+10. **Whisper + vocabulary returns nothing.** Passing the word list as
+   `promptTokens` makes WhisperKit 1.0.0 return an empty transcript for
+   nearly every clip, so the Whisper fallback ignores the vocabulary.
 
 ## Division of labor
 
 Claude Code can: write Swift, run `xcodebuild`, read/fix compiler errors,
-manage git. Claude Code cannot: launch the GUI meaningfully, click the
-privacy panes, hold the hotkey, or hear the mic. Every stage ends with a
+manage git, run the pipeline on recorded audio (`PTT_SELFTEST=a.wav:b.wav
+<app binary>` prints what would be pasted, using the real settings, with no
+mic and no paste), and measure engines with `bench/`. Claude Code cannot:
+launch the GUI meaningfully, click the privacy panes, hold the hotkey, or
+hear the mic. Every stage ends with a
 short manual test script for Kyler ("run, do X, confirm Y"). Ask rather than
 assume when an acceptance check requires a human.
 
 ## Reference
 
 - `reference/ptt_whisper.py` — the working Python prototype (behavioral spec)
-- Prototype pipeline timings on this machine (M5 Pro, 24 GB): Whisper
-  large-v3-turbo transcribes short utterances in a few hundred ms warm;
-  Qwen3-4B 4-bit cleanup adds roughly 0.5–1.5 s on long dictations.
+- Pipeline timings on this machine (M5 Pro, 24 GB), warm: Parakeet Ultra
+  ~0.05–0.1 s per dictation (Whisper large-v3-turbo: ~0.65 s); Qwen3-4B
+  4-bit cleanup adds roughly 0.5–1.5 s on long dictations.
+- `bench/` — the speech benchmark harness (compiles the app's own
+  `ParakeetEngine.swift` and `Transcriber.swift` via symlinks).

@@ -1,0 +1,22 @@
+1	Um, so I think, uh, we should, you know, ship it on Friday.
+1	So basically what I want is, like, a button that, um, opens the settings window.
+1	I I think we should move the the meeting to Thursday.
+1	We could, I mean, we should probably just rewrite it.
+1	Like, I don't even know where to start with this bug.
+1	The server is uhh not responding to any requests right now.
+1	It was, you know, a really long day at the office.
+1	Hmm, let me think about how to phrase this for the client.
+1	We need to-- actually we need to fix the login page first.
+1	Well, I guess we could try restarting the database server tonight.
+0	I looked at the pull request this morning and I think the overall approach is fine, but there are two things I would change before we merge it.
+0	Do you know whether the build passed on the main branch last night?
+0	I like the new design and I think the client will like it too.
+0	I mean it when I say the deadline cannot move again this quarter.
+0	What kind of database are we using for the contact form service?
+0	It looks like the retry logic is broken when the server returns an error.
+0	He said that that was the best option we had at the time.
+0	We grew revenue by 35% to $11.4 million.
+0	Deploy the Next.js app to Vercel and point the Cloudflare worker at the Supabase database.
+0	You know the answer to that question better than anyone on the team.
+0	The umbrella was left in the hallway next to the hammer and the summer hats.
+0	Add a text field to the settings view and wire it to the model, then run the tests.

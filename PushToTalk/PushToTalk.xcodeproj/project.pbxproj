@@ -10,6 +10,7 @@
 		7AC0FFEE2FD9000000000003 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7AC0FFEE2FD9000000000002 /* WhisperKit */; };
 		7AC0FFEE2FD9000000000014 /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = 7AC0FFEE2FD9000000000012 /* MLXLLM */; };
 		7AC0FFEE2FD9000000000015 /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = 7AC0FFEE2FD9000000000013 /* MLXLMCommon */; };
+		7AC0FFEE2FD9000000000023 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = 7AC0FFEE2FD9000000000022 /* FluidAudio */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -45,6 +46,7 @@
 				7AC0FFEE2FD9000000000003 /* WhisperKit in Frameworks */,
 				7AC0FFEE2FD9000000000014 /* MLXLLM in Frameworks */,
 				7AC0FFEE2FD9000000000015 /* MLXLMCommon in Frameworks */,
+				7AC0FFEE2FD9000000000023 /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -90,6 +92,7 @@
 				7AC0FFEE2FD9000000000002 /* WhisperKit */,
 				7AC0FFEE2FD9000000000012 /* MLXLLM */,
 				7AC0FFEE2FD9000000000013 /* MLXLMCommon */,
+				7AC0FFEE2FD9000000000022 /* FluidAudio */,
 			);
 			productName = PushToTalk;
 			productReference = 28D531BB2FD9E7E300EAF4F1 /* PushToTalk.app */;
@@ -122,6 +125,7 @@
 			packageReferences = (
 				7AC0FFEE2FD9000000000001 /* XCRemoteSwiftPackageReference "WhisperKit" */,
 				7AC0FFEE2FD9000000000011 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
+				7AC0FFEE2FD9000000000021 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 28D531BC2FD9E7E300EAF4F1 /* Products */;
@@ -378,6 +382,14 @@
 				minimumVersion = 2.31.3;
 			};
 		};
+		7AC0FFEE2FD9000000000021 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 0.18.6;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -395,6 +407,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 7AC0FFEE2FD9000000000011 /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
 			productName = MLXLMCommon;
+		};
+		7AC0FFEE2FD9000000000022 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7AC0FFEE2FD9000000000021 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
