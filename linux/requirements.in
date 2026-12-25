@@ -1,0 +1,4 @@
+onnx-asr[cpu]==0.13.0
+numpy==2.5.5
+pywayland==0.4.19
+pyside6-essentials==6.12.1
