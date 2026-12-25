@@ -13,6 +13,7 @@ DEFAULTS = {
     "sounds": True,
     "cleanup": True,
     "cleanup_prompt": "",         # empty = the standard prompt
+    "cleanup_in_ram": False,      # run the cleanup model on the processor instead
     "memory_saver_minutes": 15,   # 0 = never unload the cleanup model
     "corrections": [],            # [{"heard": ..., "corrected": ...}]
     "voice_commands": [],         # [{"phrase": ..., "replacement": ..., "press_return": bool}]

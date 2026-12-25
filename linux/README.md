@@ -33,8 +33,8 @@ Quit from the tray menu. "Start when I log in" is in Settings, off at first.
 | Hotkey | KWin reports held modifier keys, nothing else that is typed. The keyboard option `lv3:ralt_switch` makes Right Alt differ from Left Alt. It is set while the app runs and removed when it quits |
 | Microphone | `pw-record`, started on key-down, so the mic is closed otherwise |
 | Speech | Parakeet Ultra (int8 ONNX) on the processor, about 0.1 s per sentence |
-| Cleanup | Qwen3-4B in llama.cpp on the graphics card, over a private socket. Only for 12+ words with an "um", repeat or false start. Unloaded after 15 idle minutes |
-| Paste | Swaps the clipboard, presses Ctrl+V (Ctrl+Shift+V in terminals), puts the clipboard back. `ptt-keys` presses the keys; its `.desktop` file is what makes KWin allow it |
+| Cleanup | Qwen3-4B in llama.cpp on the graphics card (3.6 GB there), over a private socket. Settings can keep it in normal memory instead: 5.6 GB, and 2.5 s instead of 0.25 s for 50 words. Only for 12+ words with an "um", repeat or false start. Unloaded after 15 idle minutes |
+| Paste | Swaps the clipboard, presses Ctrl+V (Ctrl+Shift+V in terminals), puts the clipboard back. If the app doesn't take the text, it stays on the clipboard and a message says so. `ptt-keys` presses the keys; its `.desktop` file is what makes KWin allow it |
 | Overlay | A layer-shell surface that cannot take focus or clicks |
 
 What you say is never written to disk or to the log. History is forgotten on quit.

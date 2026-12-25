@@ -59,7 +59,8 @@ class _SocketConnection(http.client.HTTPConnection):
 
 
 class Cleaner:
-    def __init__(self):
+    def __init__(self, in_ram=lambda: False):
+        self._in_ram = in_ram             # () -> stay off the graphics card?
         self._server = None
         self._ready = False
         self._lock = threading.RLock()
@@ -87,7 +88,7 @@ class Cleaner:
                 str(paths.LLAMA / "llama-server"), "--model", str(paths.CLEANUP_MODEL),
                 "--host", str(self._socket), "--offline", "--no-ui", "--log-disable",
                 "--parallel", "1", "--ctx-size", "8192", "--cache-ram", "0"]
-            device = self._graphics_card()
+            device = "" if self._in_ram() else self._graphics_card()
             command += ["--device", device, "--gpu-layers", "99"] if device else ["--device", "none"]
             # setpriv makes Linux stop the server if this app dies for any reason,
             # so a crash can't leave 3 GB sitting on the graphics card.

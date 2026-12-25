@@ -15,6 +15,7 @@ TERMINALS = {"kitty", "org.kde.konsole", "konsole", "org.kde.yakuake", "yakuake"
              "org.gnome.terminal", "gnome-terminal-server", "org.gnome.ptyxis", "tilix",
              "xfce4-terminal"}
 
+_SETTLE = 0.2         # after our keyboard appears, until apps are ready for its keys
 _MIN_WAIT = 0.4       # the Mac app's delay before the clipboard goes back
 _MAX_WAIT = 2.0       # ... but wait this long for an app that is slow to paste
 
@@ -32,6 +33,8 @@ class Paster:
         self._active_window = active_window    # () -> id of the active window
         self._custom_keys = custom_keys        # () -> {window class: "ctrl v"}
         self._keys_clear = keys_clear          # waits until Shift, Ctrl... are up
+        self._helper = None                    # a running `ptt-keys --serve`
+        self._settled_at = 0.0
 
     @property
     def permitted(self) -> bool:
@@ -45,14 +48,45 @@ class Paster:
     def is_terminal(self, window_class: str) -> bool:
         return window_class in TERMINALS
 
-    def press(self, *keys: str):
+    def prepare(self):
+        """Connect the pretend keyboard, already at key-down. Chrome (and apps built
+        on it) loses keys pressed at the moment a keyboard appears or goes away, so
+        that moment must be well before the paste, and release() well after it."""
+        if self._helper is not None and self._helper.poll() is None:
+            return
+        self.release()
         try:
-            result = subprocess.run([str(paths.KEYS_HELPER), *keys], timeout=5,
-                                    capture_output=True, text=True)
-        except (OSError, subprocess.SubprocessError) as error:
+            self._helper = subprocess.Popen(
+                [str(paths.KEYS_HELPER), "--serve"], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as error:
             raise PasteError(str(error)) from error
-        if result.returncode:
-            raise PasteError(result.stderr.strip() or f"code {result.returncode}")
+        self._expect("ready")
+        self._settled_at = time.monotonic() + _SETTLE
+
+    def release(self):
+        helper, self._helper = self._helper, None
+        if helper is not None:
+            helper.communicate()         # closes its input, which makes it exit
+
+    def press(self, *keys: str):
+        self.prepare()
+        time.sleep(max(0, self._settled_at - time.monotonic()))
+        try:
+            self._helper.stdin.write(" ".join(keys) + "\n")
+            self._helper.stdin.flush()
+        except OSError:
+            pass                         # it has quit; _expect() finds out why
+        self._expect("ok")
+
+    def _expect(self, answer: str):
+        # Can't hang: the helper itself gives up if KWin is silent for 2 seconds.
+        if self._helper.stdout.readline().strip() != answer:
+            helper, self._helper = self._helper, None
+            helper.kill()
+            why = helper.stderr.read().strip()
+            helper.wait()
+            raise PasteError(why or "the paste helper stopped")
 
     def paste(self, text: str, window: str, window_class: str):
         self._keys_clear()
@@ -69,10 +103,13 @@ class Paster:
         # The app fetches the text in its own time. Taking it away too early would
         # paste the old clipboard instead, so wait until it has been fetched.
         started = time.monotonic()
-        while time.monotonic() - started < _MAX_WAIT:
+        while self._clipboard.text_reads == reads:
+            if time.monotonic() - started > _MAX_WAIT:
+                raise PasteError(f"{window_class or 'the app'} did not take the text after {keys}")
             time.sleep(0.02)
-            if time.monotonic() - started >= _MIN_WAIT and self._clipboard.text_reads > reads:
-                break
+        log.info("%s took the text %.2f s after %s", window_class or "the app",
+                 time.monotonic() - started, keys)
+        time.sleep(max(0, _MIN_WAIT - (time.monotonic() - started)))
         # If something was copied in the meantime, that is what the user wants now.
         if self._clipboard.is_ours:
             self._clipboard.set(saved)

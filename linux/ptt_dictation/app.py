@@ -55,7 +55,7 @@ class Pipeline:
     def __init__(self, settings):
         self.settings = settings
         self.transcriber = Transcriber()
-        self.cleaner = Cleaner()
+        self.cleaner = Cleaner(lambda: settings["cleanup_in_ram"])
         self.on_step = lambda caption: None
 
     def recognize(self, samples) -> tuple[str, bool]:
@@ -134,6 +134,8 @@ class App(QObject):
         self._jobs = 0                       # dictations not finished yet
         self._tail = QTimer(self, singleShot=True, interval=int(RELEASE_TAIL_SECONDS * 1000))
         self._tail.timeout.connect(self._finish_capture)
+        self._put_keys_away = QTimer(self, singleShot=True, interval=1000)
+        self._put_keys_away.timeout.connect(self._release_keys)
         self._idle_check = QTimer(self, interval=60_000)
         self._idle_check.timeout.connect(self._save_memory)
 
@@ -156,6 +158,7 @@ class App(QObject):
         self.windows.stop_watching()
         # Without the app the key would do nothing at all, so give it back.
         hotkey.set_key(None)
+        self._worker.submit(self.paster.release)
         self._worker.submit(self.pipeline.cleaner.unload)
         self._worker.shutdown(wait=True)
         self.overlay.hide()
@@ -206,6 +209,11 @@ class App(QObject):
             self._worker.submit(self.pipeline.cleaner.unload)
             self._status.emit("cleanup", "off")
 
+    def cleanup_place_changed(self):
+        """Graphics card <-> normal memory: load it again in the other place."""
+        self._worker.submit(self.pipeline.cleaner.unload)
+        self.cleanup_setting_changed()
+
     def _set_status(self, what: str, status: str):
         setattr(self, f"{what}_status", status)
         self.changed.emit()
@@ -234,6 +242,8 @@ class App(QObject):
         except OSError as error:
             self.problem.emit(f"The microphone could not be opened: {error}")
             return
+        self._put_keys_away.stop()
+        self._worker.submit(self.paster.prepare)
         self._target = Target(self.windows.active_id, self.windows.active_class)
         self._rewrite = self.hotkey.shift_down
         self._set_phase("recording")
@@ -287,6 +297,11 @@ class App(QObject):
         self.overlay.hide()
         self._set_phase("idle")
         self._last_activity = time.monotonic()
+        self._put_keys_away.start()
+
+    def _release_keys(self):
+        if self.phase == "idle" and self._jobs == 0:
+            self._worker.submit(self.paster.release)
 
     def _show_step(self, caption: str):
         if self.phase == "processing":

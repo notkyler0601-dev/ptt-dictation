@@ -10,6 +10,11 @@
  * It speaks the Wayland wire format directly (a handful of messages) so that
  * building it needs only a C compiler, no extra packages.
  *
+ * --serve keeps running and presses what it reads from its input. The app uses
+ * that because of Chrome: when a keyboard appears or goes away, Chrome sets up its
+ * keyboard connection again and loses keys pressed at that very moment. So the
+ * app starts this when you begin to speak, long before the paste.
+ *
  * Exit codes: 0 pressed, 2 bad arguments, 3 not permitted by KWin, 4 no Wayland.
  */
 #include <errno.h>
@@ -22,7 +27,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-enum { DISPLAY = 1, REGISTRY = 2 };
+enum { DISPLAY = 1, REGISTRY = 2, MAX_KEYS = 8 };
 
 static int sock;
 static uint32_t next_id = 3; /* Wayland insists on object ids without gaps */
@@ -114,17 +119,66 @@ static void connect_wayland(void) {
     if (sock < 0 || connect(sock, (struct sockaddr *)&addr, sizeof addr)) die(4, "no Wayland session");
 }
 
+static uint32_t fake;
+
+/* Creates our pretend keyboard. KWin announces it to every app, see --serve. */
+static void plug_in(void) {
+    uint32_t args[32];
+    size_t n = 0;
+    fake = next_id++;
+    args[n++] = fake_name;
+    n += put_string(args + n, "org_kde_kwin_fake_input");
+    args[n++] = 4;
+    args[n++] = fake;
+    send_msg(REGISTRY, 0, args, n); /* wl_registry.bind */
+    n = put_string(args, "PTT Dictation");
+    n += put_string(args + n, "Paste dictated text");
+    send_msg(fake, 0, args, n); /* authenticate */
+    roundtrip();
+}
+
+/* Down in order, up in reverse: exactly what fingers do. */
+static void press(const uint32_t *codes, int count, int hold_ms) {
+    for (int i = 0; i < count; i++) send_msg(fake, 10, (uint32_t[]){codes[i], 1}, 2);
+    roundtrip();
+    if (hold_ms > 0) usleep((useconds_t)hold_ms * 1000);
+    for (int i = count - 1; i >= 0; i--) send_msg(fake, 10, (uint32_t[]){codes[i], 0}, 2);
+    roundtrip();
+}
+
+/* One line in ("ctrl v"), one line out ("ok"), until the input closes. */
+static int serve(void) {
+    char line[128];
+    puts("ready");
+    fflush(stdout);
+    while (fgets(line, sizeof line, stdin)) {
+        uint32_t codes[MAX_KEYS];
+        int count = 0;
+        for (char *word = strtok(line, " \n"); word; word = strtok(NULL, " \n")) {
+            uint32_t code = keycode(word);
+            if (!code || count == MAX_KEYS) die(2, "unknown key");
+            codes[count++] = code;
+        }
+        press(codes, count, 0);
+        puts("ok");
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    uint32_t codes[8];
-    int count = 0, hold_ms = 0, check = 0;
+    static const char usage[] = "usage: ptt-keys --check | --serve | [--hold MS] KEY...";
+    uint32_t codes[MAX_KEYS];
+    int count = 0, hold_ms = 0, check = 0, serving = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--check")) { check = 1; continue; }
+        if (!strcmp(argv[i], "--serve")) { serving = 1; continue; }
         if (!strcmp(argv[i], "--hold") && i + 1 < argc) { hold_ms = atoi(argv[++i]); continue; }
         uint32_t code = keycode(argv[i]);
-        if (!code || count == 8) die(2, "usage: ptt-keys [--check] [--hold MS] KEY...");
+        if (!code || count == MAX_KEYS) die(2, usage);
         codes[count++] = code;
     }
-    if (!count && !check) die(2, "usage: ptt-keys [--check] [--hold MS] KEY...");
+    if (!count && !check && !serving) die(2, usage);
 
     connect_wayland();
     uint32_t registry = REGISTRY;
@@ -135,22 +189,8 @@ int main(int argc, char **argv) {
     if (fake_version < 4) die(3, "this KWin cannot press keyboard keys");
     if (check) return 0;
 
-    uint32_t args[32], fake = next_id++;
-    size_t n = 0;
-    args[n++] = fake_name;
-    n += put_string(args + n, "org_kde_kwin_fake_input");
-    args[n++] = 4;
-    args[n++] = fake;
-    send_msg(REGISTRY, 0, args, n); /* wl_registry.bind */
-    n = put_string(args, "PTT Dictation");
-    n += put_string(args + n, "Paste dictated text");
-    send_msg(fake, 0, args, n); /* authenticate */
-
-    /* Down in order, up in reverse: exactly what fingers do. */
-    for (int i = 0; i < count; i++) send_msg(fake, 10, (uint32_t[]){codes[i], 1}, 2);
-    roundtrip();
-    if (hold_ms > 0) usleep((useconds_t)hold_ms * 1000);
-    for (int i = count - 1; i >= 0; i--) send_msg(fake, 10, (uint32_t[]){codes[i], 0}, 2);
-    roundtrip();
+    plug_in();
+    if (serving) return serve();
+    press(codes, count, hold_ms);
     return 0;
 }

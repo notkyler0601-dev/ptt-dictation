@@ -236,6 +236,14 @@ class Window(QWidget):
             self._app.cleanup_setting_changed()
         enabled.toggled.connect(toggle)
 
+        in_ram = QCheckBox("Keep the cleanup model in normal memory, not on the graphics card (about 10× slower)")
+        in_ram.setChecked(settings["cleanup_in_ram"])
+
+        def move(on):
+            settings["cleanup_in_ram"] = on
+            self._app.cleanup_place_changed()
+        in_ram.toggled.connect(move)
+
         minutes = QSpinBox()
         minutes.setRange(0, 240)
         minutes.setSuffix(" minutes")
@@ -243,7 +251,7 @@ class Window(QWidget):
         minutes.setValue(settings["memory_saver_minutes"])
         minutes.valueChanged.connect(lambda value: settings.__setitem__("memory_saver_minutes", value))
         rest = QFormLayout()
-        rest.addRow("Free the graphics card memory after:", minutes)
+        rest.addRow("Unload the cleanup model when unused for:", minutes)
 
         prompt = QPlainTextEdit(settings["cleanup_prompt"] or SYSTEM_PROMPT)
 
@@ -255,6 +263,7 @@ class Window(QWidget):
         reset.clicked.connect(lambda: prompt.setPlainText(SYSTEM_PROMPT))
 
         layout.addWidget(enabled)
+        layout.addWidget(in_ram)
         layout.addLayout(rest)
         layout.addWidget(QLabel("Instructions for the cleanup model:"))
         layout.addWidget(prompt)

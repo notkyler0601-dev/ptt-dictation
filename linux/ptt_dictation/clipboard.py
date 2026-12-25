@@ -39,6 +39,7 @@ class Clipboard(threading.Thread):
         self._own: dict | None = None     # what we have on the clipboard
         self._own_source = None
         self._changes = 0                 # counts changes made by other apps
+        self._writers = []                # threads handing out our content
         self._text_reads = 0              # times an app fetched our text
         self.start()
         self._connected.result(timeout=5)
@@ -72,6 +73,9 @@ class Clipboard(threading.Thread):
         self._jobs.put(None)
         os.write(self._wake_write, b"x")
         self.join(timeout=2)
+        # An app cut off halfway would end up with an empty clipboard.
+        for writer in self._writers:
+            writer.join(timeout=1)
 
     def _ask(self, job):
         future = Future()
@@ -187,7 +191,9 @@ class Clipboard(threading.Thread):
                     pipe.write(content.get(kind, b""))
             except OSError:
                 pass
-        threading.Thread(target=write, daemon=True).start()
+        self._writers = [w for w in self._writers if w.is_alive()]
+        self._writers.append(threading.Thread(target=write, daemon=True))
+        self._writers[-1].start()
 
     def _snapshot(self) -> dict[str, bytes]:
         if self._own is not None:
@@ -204,7 +210,7 @@ class Clipboard(threading.Thread):
         content = {}
         for kind in wanted:
             data = self._receive(kind, deadline)
-            if data is not None:
+            if data:
                 content[kind] = data
         if text in content:
             content |= {kind: content[text] for kind in TEXT_TYPES}
